@@ -1,0 +1,13 @@
+stream:
+  rate_per_second: 1
+  source_file: data/synthetic_logs.json
+  output_file: data/live_logs.jsonl
+
+chromadb:
+  persist_dir: ./chromadb
+  collection: runbooks
+  top_k: 3
+
+thresholds:
+  high_confidence: 0.80
+  low_confidence: 0.50

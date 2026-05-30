@@ -1,0 +1,800 @@
+[
+  {
+    "id": "RB-001",
+    "title": "policy-service: DB Connection Pool Exhausted",
+    "service": "policy-service",
+    "error_type": "DatabaseConnectionPoolExhausted",
+    "severity": "CRITICAL",
+    "description": "The policy service has consumed all available database connections. This typically occurs during peak quoting hours or after a slow-query cascade leaves connections unreleased.",
+    "symptoms": [
+      "connection pool exhausted",
+      "HikariPool timeout",
+      "Unable to acquire connection",
+      "pool size"
+    ],
+    "resolution_steps": [
+      "1. Check active DB connections: SELECT count(*) FROM pg_stat_activity WHERE datname='policydb';",
+      "2. Kill idle connections older than 10 min if count > 80.",
+      "3. Restart the policy-service pod: kubectl rollout restart deploy/policy-service",
+      "4. If recurring, increase pool size in config: db.pool.max=50"
+    ],
+    "escalate_if": "Pool exhaustion recurs within 30 minutes or DB CPU > 90%.",
+    "tags": [
+      "database",
+      "connection-pool",
+      "policy"
+    ]
+  },
+  {
+    "id": "RB-002",
+    "title": "policy-service: Pydantic Validation Error on Policy Create",
+    "service": "policy-service",
+    "error_type": "PydanticValidationError",
+    "severity": "ERROR",
+    "description": "A policy creation request failed schema validation. Usually caused by a client sending an unexpected payload shape or a missing required field.",
+    "symptoms": [
+      "ValidationError",
+      "pydantic",
+      "field required",
+      "policy_create"
+    ],
+    "resolution_steps": [
+      "1. Inspect the request payload in the log context.",
+      "2. Identify the missing or malformed field.",
+      "3. Check whether a client SDK version mismatch caused the schema drift.",
+      "4. Return 422 to the caller; no action needed on the service side."
+    ],
+    "escalate_if": "Validation errors spike > 50/min, suggesting a broken client deployment.",
+    "tags": [
+      "validation",
+      "pydantic",
+      "policy"
+    ]
+  },
+  {
+    "id": "RB-003",
+    "title": "policy-service: 500 on Renewal Endpoint",
+    "service": "policy-service",
+    "error_type": "RenewalEndpoint500",
+    "severity": "ERROR",
+    "description": "The /policies/{id}/renew endpoint returned an unhandled 500. Commonly caused by a null premium recalculation result when actuarial data is stale.",
+    "symptoms": [
+      "500",
+      "/renew",
+      "renewal",
+      "NullPointerException",
+      "unhandled exception"
+    ],
+    "resolution_steps": [
+      "1. Pull the full stack trace from the log.",
+      "2. Check if actuarial-data-service is healthy.",
+      "3. Retry the renewal manually after confirming upstream health.",
+      "4. If stack trace points to premium calc, roll back last pricing-service deploy."
+    ],
+    "escalate_if": "More than 5 renewals fail for different policy IDs.",
+    "tags": [
+      "500",
+      "renewal",
+      "policy"
+    ]
+  },
+  {
+    "id": "RB-004",
+    "title": "claims-service: DB Query Timeout on Claims Search",
+    "service": "claims-service",
+    "error_type": "DatabaseQueryTimeout",
+    "severity": "ERROR",
+    "description": "A claims search query exceeded the 30-second timeout. Often caused by a missing index on the claims_index table or an unbounded date range in the query.",
+    "symptoms": [
+      "Query execution timeout",
+      "30000ms",
+      "claims_index",
+      "slow query"
+    ],
+    "resolution_steps": [
+      "1. Run EXPLAIN ANALYZE on the offending query (found in log context).",
+      "2. Check for missing index: \\d claims_index",
+      "3. Add index if missing: CREATE INDEX CONCURRENTLY idx_claims_date ON claims_index(created_at);",
+      "4. Rerun the search after index build completes."
+    ],
+    "escalate_if": "Query timeouts persist after index is confirmed present.",
+    "tags": [
+      "database",
+      "timeout",
+      "claims"
+    ]
+  },
+  {
+    "id": "RB-005",
+    "title": "claims-service: Pydantic Validation Error on Claim Submit",
+    "service": "claims-service",
+    "error_type": "PydanticValidationError",
+    "severity": "ERROR",
+    "description": "A claim submission failed schema validation, usually due to an invalid claim_type enum value or missing incident_date.",
+    "symptoms": [
+      "ValidationError",
+      "claim_submit",
+      "pydantic",
+      "incident_date",
+      "claim_type"
+    ],
+    "resolution_steps": [
+      "1. Log the rejected payload.",
+      "2. Identify the invalid field.",
+      "3. Return 422 with a descriptive error message to the caller.",
+      "4. Notify the client team if this is a recurring issue."
+    ],
+    "escalate_if": "Same validation error appears from multiple distinct clients.",
+    "tags": [
+      "validation",
+      "pydantic",
+      "claims"
+    ]
+  },
+  {
+    "id": "RB-006",
+    "title": "claims-service: 500 on Status Update",
+    "service": "claims-service",
+    "error_type": "StatusUpdateEndpoint500",
+    "severity": "ERROR",
+    "description": "The claim status update endpoint threw an unhandled exception, often due to an invalid state transition (e.g., CLOSED \u2192 OPEN).",
+    "symptoms": [
+      "500",
+      "status_update",
+      "InvalidStateTransition",
+      "claim status"
+    ],
+    "resolution_steps": [
+      "1. Check the current claim status in the DB.",
+      "2. Verify the requested transition is valid per the state machine.",
+      "3. Correct the state if corrupted, or reject the transition with 409.",
+      "4. Add guard clause in code if transition was not handled."
+    ],
+    "escalate_if": "Multiple claims are in an inconsistent state.",
+    "tags": [
+      "500",
+      "state-machine",
+      "claims"
+    ]
+  },
+  {
+    "id": "RB-007",
+    "title": "underwriting-service: Credit Bureau Vendor Timeout",
+    "service": "underwriting-service",
+    "error_type": "CreditBureauTimeout",
+    "severity": "ERROR",
+    "description": "The credit bureau API did not respond within the configured timeout. This is usually a transient vendor issue.",
+    "symptoms": [
+      "credit bureau",
+      "timeout",
+      "ReadTimeout",
+      "Experian",
+      "vendor"
+    ],
+    "resolution_steps": [
+      "1. Check credit bureau status page.",
+      "2. Retry once automatically (already configured).",
+      "3. If retries exhausted, queue the underwriting request for reprocessing.",
+      "4. Alert the vendor account manager if outage exceeds 15 minutes."
+    ],
+    "escalate_if": "Credit bureau is unreachable for > 15 minutes.",
+    "tags": [
+      "vendor",
+      "timeout",
+      "underwriting",
+      "credit-bureau"
+    ]
+  },
+  {
+    "id": "RB-008",
+    "title": "underwriting-service: Risk Score Calculation 500",
+    "service": "underwriting-service",
+    "error_type": "RiskScoreCalculation500",
+    "severity": "CRITICAL",
+    "description": "The risk scoring engine returned a 500, blocking policy underwriting. Often caused by a missing input feature for the ML model.",
+    "symptoms": [
+      "risk_score",
+      "500",
+      "scoring engine",
+      "feature missing",
+      "model input"
+    ],
+    "resolution_steps": [
+      "1. Inspect the feature vector logged before the call.",
+      "2. Identify the null or missing feature.",
+      "3. Check if the data pipeline feeding the feature store is healthy.",
+      "4. Use fallback rule-based scorer if ML scorer is down > 5 min."
+    ],
+    "escalate_if": "Fallback scorer is also failing or risk scores are systematically wrong.",
+    "tags": [
+      "risk-score",
+      "ml",
+      "underwriting"
+    ]
+  },
+  {
+    "id": "RB-009",
+    "title": "underwriting-service: Pydantic Validation on Risk Profile",
+    "service": "underwriting-service",
+    "error_type": "PydanticValidationError",
+    "severity": "ERROR",
+    "description": "Risk profile submission failed validation, typically due to an out-of-range credit score or missing address fields.",
+    "symptoms": [
+      "ValidationError",
+      "risk_profile",
+      "pydantic",
+      "credit_score",
+      "address"
+    ],
+    "resolution_steps": [
+      "1. Log the offending payload.",
+      "2. Return 422 with field-level error details.",
+      "3. Notify the upstream service if the bad data is systemic."
+    ],
+    "escalate_if": "Risk profile validation failures spike > 20/min.",
+    "tags": [
+      "validation",
+      "pydantic",
+      "underwriting"
+    ]
+  },
+  {
+    "id": "RB-010",
+    "title": "payment-service: Payment Gateway Vendor Failure",
+    "service": "payment-service",
+    "error_type": "PaymentGatewayFailure",
+    "severity": "CRITICAL",
+    "description": "The payment gateway (Stripe/Braintree) returned a non-retriable error. Payments are blocked until the vendor issue is resolved.",
+    "symptoms": [
+      "gateway failure",
+      "payment gateway",
+      "Stripe",
+      "Braintree",
+      "charge failed"
+    ],
+    "resolution_steps": [
+      "1. Check the gateway's status dashboard.",
+      "2. Do NOT retry failed payments automatically \u2014 risk of double charge.",
+      "3. Queue all failed payments in payment_retry_queue table.",
+      "4. Notify finance team and customers after 15 minutes of outage."
+    ],
+    "escalate_if": "Gateway is down for > 10 minutes or any payment is double-charged.",
+    "tags": [
+      "payment",
+      "vendor",
+      "gateway",
+      "critical"
+    ]
+  },
+  {
+    "id": "RB-011",
+    "title": "payment-service: DB Deadlock on Payment Record",
+    "service": "payment-service",
+    "error_type": "DatabaseDeadlock",
+    "severity": "ERROR",
+    "description": "A deadlock was detected while writing a payment record, usually caused by concurrent updates to the same payment row.",
+    "symptoms": [
+      "deadlock",
+      "deadlock detected",
+      "concurrent update",
+      "payment record"
+    ],
+    "resolution_steps": [
+      "1. The transaction was automatically rolled back; retry is safe.",
+      "2. Check for long-running transactions: SELECT * FROM pg_locks WHERE NOT granted;",
+      "3. Review the payment write path for unnecessary row-level locks.",
+      "4. Add retry logic with exponential backoff if not already present."
+    ],
+    "escalate_if": "Deadlocks occur more than 10 times per minute.",
+    "tags": [
+      "database",
+      "deadlock",
+      "payment"
+    ]
+  },
+  {
+    "id": "RB-012",
+    "title": "payment-service: Pydantic Validation on Payment Request",
+    "service": "payment-service",
+    "error_type": "PydanticValidationError",
+    "severity": "ERROR",
+    "description": "Payment request validation failed, commonly due to an invalid currency code or negative amount.",
+    "symptoms": [
+      "ValidationError",
+      "payment_request",
+      "pydantic",
+      "amount",
+      "currency"
+    ],
+    "resolution_steps": [
+      "1. Inspect the rejected payload.",
+      "2. Return 422 with the specific field error.",
+      "3. Ensure the calling service validates currency codes against ISO 4217."
+    ],
+    "escalate_if": "Payment validation errors appear from the internal billing service (not external clients).",
+    "tags": [
+      "validation",
+      "pydantic",
+      "payment"
+    ]
+  },
+  {
+    "id": "RB-013",
+    "title": "vendor-integration-service: Credit Bureau 503",
+    "service": "vendor-integration-service",
+    "error_type": "CreditBureau503",
+    "severity": "ERROR",
+    "description": "The credit bureau endpoint returned a 503 Service Unavailable, indicating the vendor is temporarily overloaded.",
+    "symptoms": [
+      "503",
+      "credit bureau",
+      "Service Unavailable",
+      "vendor"
+    ],
+    "resolution_steps": [
+      "1. Check vendor status page.",
+      "2. Back off for 60 seconds and retry.",
+      "3. If persistent, switch to backup credit bureau endpoint.",
+      "4. Log all affected request IDs for batch reprocessing."
+    ],
+    "escalate_if": "503s persist for > 20 minutes or backup endpoint also fails.",
+    "tags": [
+      "vendor",
+      "503",
+      "credit-bureau"
+    ]
+  },
+  {
+    "id": "RB-014",
+    "title": "vendor-integration-service: Fraud Detection Timeout",
+    "service": "vendor-integration-service",
+    "error_type": "FraudDetectionTimeout",
+    "severity": "ERROR",
+    "description": "The third-party fraud detection API timed out. Policies requiring fraud checks are queued pending vendor recovery.",
+    "symptoms": [
+      "fraud detection",
+      "timeout",
+      "FraudAPI",
+      "ReadTimeout"
+    ],
+    "resolution_steps": [
+      "1. Check fraud detection vendor status.",
+      "2. Retry up to 3 times with 5-second backoff.",
+      "3. If all retries fail, flag policy for manual fraud review queue.",
+      "4. Notify compliance team if > 50 policies are queued."
+    ],
+    "escalate_if": "Manual review queue exceeds 100 policies.",
+    "tags": [
+      "vendor",
+      "fraud",
+      "timeout"
+    ]
+  },
+  {
+    "id": "RB-015",
+    "title": "vendor-integration-service: Vendor Rate Limit Exceeded",
+    "service": "vendor-integration-service",
+    "error_type": "VendorRateLimitExceeded",
+    "severity": "WARNING",
+    "description": "API calls to a third-party vendor exceeded the agreed rate limit, resulting in 429 responses.",
+    "symptoms": [
+      "429",
+      "rate limit",
+      "Too Many Requests",
+      "throttle"
+    ],
+    "resolution_steps": [
+      "1. Identify which vendor is rate-limiting (check log context).",
+      "2. Reduce call frequency by enabling the request queue throttle.",
+      "3. Contact vendor to increase rate limit if business volume justifies it."
+    ],
+    "escalate_if": "Rate limiting is blocking SLA-critical workflows.",
+    "tags": [
+      "vendor",
+      "rate-limit",
+      "429"
+    ]
+  },
+  {
+    "id": "RB-016",
+    "title": "auth-service: JWT Validation 500",
+    "service": "auth-service",
+    "error_type": "JWTValidation500",
+    "severity": "CRITICAL",
+    "description": "JWT validation threw an unhandled exception, causing auth failures across all downstream services.",
+    "symptoms": [
+      "JWT",
+      "jwt validation",
+      "500",
+      "auth",
+      "token validation failed"
+    ],
+    "resolution_steps": [
+      "1. Check if the JWT signing key was recently rotated.",
+      "2. Verify the JWKS endpoint is reachable.",
+      "3. Restart auth-service if key rotation caused a stale cache.",
+      "4. Roll back key rotation if restart does not resolve."
+    ],
+    "escalate_if": "Auth failures are blocking all user logins.",
+    "tags": [
+      "auth",
+      "jwt",
+      "500",
+      "critical"
+    ]
+  },
+  {
+    "id": "RB-017",
+    "title": "auth-service: DB Connection Failure on Login",
+    "service": "auth-service",
+    "error_type": "DatabaseConnectionFailure",
+    "severity": "CRITICAL",
+    "description": "The auth service cannot connect to the user database, blocking all logins.",
+    "symptoms": [
+      "db connection",
+      "login",
+      "connection refused",
+      "authdb",
+      "OperationalError"
+    ],
+    "resolution_steps": [
+      "1. Check DB pod status: kubectl get pods -n db",
+      "2. Check DB logs for crash or OOM.",
+      "3. Restart DB if pod is in CrashLoopBackOff.",
+      "4. Failover to read replica if primary is unrecoverable."
+    ],
+    "escalate_if": "DB is down for > 5 minutes.",
+    "tags": [
+      "auth",
+      "database",
+      "connection",
+      "critical"
+    ]
+  },
+  {
+    "id": "RB-018",
+    "title": "auth-service: Redis Cache Connection Failure",
+    "service": "auth-service",
+    "error_type": "RedisCacheConnectionFailure",
+    "severity": "ERROR",
+    "description": "The auth service cannot reach Redis, causing session lookups to fall back to the DB and increasing latency.",
+    "symptoms": [
+      "Redis",
+      "cache connection",
+      "ConnectionError",
+      "redis",
+      "session"
+    ],
+    "resolution_steps": [
+      "1. Check Redis pod: kubectl get pods -n cache",
+      "2. Restart Redis if it's in a bad state.",
+      "3. Session validation will fall back to DB automatically.",
+      "4. Monitor DB load \u2014 may need to scale up during Redis recovery."
+    ],
+    "escalate_if": "DB load exceeds 80% due to Redis fallback traffic.",
+    "tags": [
+      "auth",
+      "redis",
+      "cache"
+    ]
+  },
+  {
+    "id": "RB-019",
+    "title": "notification-service: Email Vendor Failure",
+    "service": "notification-service",
+    "error_type": "EmailVendorFailure",
+    "severity": "ERROR",
+    "description": "The email delivery vendor (SendGrid/SES) returned an error, causing notification emails to fail.",
+    "symptoms": [
+      "email vendor",
+      "SendGrid",
+      "SES",
+      "email delivery",
+      "SMTP error"
+    ],
+    "resolution_steps": [
+      "1. Check vendor status page.",
+      "2. Retry failed emails from the notification_retry table.",
+      "3. If outage > 30 min, switch to backup email provider."
+    ],
+    "escalate_if": "Email delivery fails for policy confirmation or payment receipt notifications.",
+    "tags": [
+      "notification",
+      "email",
+      "vendor"
+    ]
+  },
+  {
+    "id": "RB-020",
+    "title": "notification-service: SMS Gateway Timeout",
+    "service": "notification-service",
+    "error_type": "SMSGatewayTimeout",
+    "severity": "WARNING",
+    "description": "The SMS gateway timed out. SMS notifications are delayed but not lost \u2014 they remain in the outbox queue.",
+    "symptoms": [
+      "SMS",
+      "gateway timeout",
+      "sms_gateway",
+      "ReadTimeout",
+      "twilio"
+    ],
+    "resolution_steps": [
+      "1. Check Twilio/SMS provider status.",
+      "2. Messages will retry automatically from the outbox queue.",
+      "3. No action needed unless outbox queue depth > 1000."
+    ],
+    "escalate_if": "Outbox queue depth exceeds 1000 undelivered SMS.",
+    "tags": [
+      "notification",
+      "sms",
+      "timeout"
+    ]
+  },
+  {
+    "id": "RB-021",
+    "title": "notification-service: Pydantic Validation on Notification Payload",
+    "service": "notification-service",
+    "error_type": "PydanticValidationError",
+    "severity": "ERROR",
+    "description": "A notification payload failed validation, usually due to a missing recipient address or invalid channel enum.",
+    "symptoms": [
+      "ValidationError",
+      "notification_payload",
+      "recipient",
+      "channel",
+      "pydantic"
+    ],
+    "resolution_steps": [
+      "1. Log the rejected payload.",
+      "2. Return 422 to the caller with field details.",
+      "3. Ensure the calling service populates recipient correctly."
+    ],
+    "escalate_if": "Validation errors affect mandatory regulatory notifications.",
+    "tags": [
+      "notification",
+      "validation",
+      "pydantic"
+    ]
+  },
+  {
+    "id": "RB-022",
+    "title": "document-service: GCS Upload Failure",
+    "service": "document-service",
+    "error_type": "GCSUploadFailure",
+    "severity": "ERROR",
+    "description": "A document upload to Google Cloud Storage failed, typically due to a permissions error or GCS outage.",
+    "symptoms": [
+      "GCS",
+      "upload failure",
+      "403 Forbidden",
+      "storage bucket",
+      "google cloud storage"
+    ],
+    "resolution_steps": [
+      "1. Check GCS bucket permissions for the service account.",
+      "2. Verify the bucket exists and is in the correct region.",
+      "3. Check GCS status dashboard for ongoing incidents.",
+      "4. Retry the upload; implement exponential backoff if not present."
+    ],
+    "escalate_if": "GCS is unreachable or service account permissions have changed.",
+    "tags": [
+      "document",
+      "gcs",
+      "upload"
+    ]
+  },
+  {
+    "id": "RB-023",
+    "title": "document-service: DB Connection on Metadata Write",
+    "service": "document-service",
+    "error_type": "DatabaseConnectionFailure",
+    "severity": "ERROR",
+    "description": "The document service failed to write metadata to the DB after a successful GCS upload, causing orphaned documents.",
+    "symptoms": [
+      "metadata write",
+      "db connection",
+      "document metadata",
+      "OperationalError"
+    ],
+    "resolution_steps": [
+      "1. Check if the uploaded document has a corresponding DB record.",
+      "2. If orphaned, run the reconciliation script: python scripts/reconcile_docs.py",
+      "3. Investigate DB connectivity issue."
+    ],
+    "escalate_if": "More than 10 orphaned documents are detected.",
+    "tags": [
+      "document",
+      "database",
+      "metadata"
+    ]
+  },
+  {
+    "id": "RB-024",
+    "title": "document-service: 500 on Document Retrieval",
+    "service": "document-service",
+    "error_type": "DocumentRetrieval500",
+    "severity": "ERROR",
+    "description": "Document retrieval endpoint returned a 500, often due to a missing or deleted GCS object.",
+    "symptoms": [
+      "500",
+      "document retrieval",
+      "NotFound",
+      "GCS object",
+      "retrieve"
+    ],
+    "resolution_steps": [
+      "1. Check if the GCS object exists: gsutil ls gs://docs-bucket/{document_id}",
+      "2. If missing, check if it was accidentally deleted.",
+      "3. Restore from GCS versioning if available."
+    ],
+    "escalate_if": "Multiple documents are missing from GCS.",
+    "tags": [
+      "document",
+      "retrieval",
+      "500",
+      "gcs"
+    ]
+  },
+  {
+    "id": "RB-025",
+    "title": "audit-service: Pub/Sub Delivery Failure",
+    "service": "audit-service",
+    "error_type": "PubSubDeliveryFailure",
+    "severity": "ERROR",
+    "description": "Audit events failed to publish to the Pub/Sub topic, potentially causing compliance gaps.",
+    "symptoms": [
+      "Pub/Sub",
+      "pubsub",
+      "delivery failure",
+      "publish failed",
+      "audit event"
+    ],
+    "resolution_steps": [
+      "1. Check Pub/Sub topic and subscription health in GCP console.",
+      "2. Verify service account has pubsub.publisher role.",
+      "3. Retry failed events from the audit_retry_queue.",
+      "4. Alert compliance team if audit gap exceeds 5 minutes."
+    ],
+    "escalate_if": "Audit gap exceeds 5 minutes for any regulated event type.",
+    "tags": [
+      "audit",
+      "pubsub",
+      "compliance"
+    ]
+  },
+  {
+    "id": "RB-026",
+    "title": "audit-service: DB Write Timeout",
+    "service": "audit-service",
+    "error_type": "DatabaseWriteTimeout",
+    "severity": "ERROR",
+    "description": "Audit log writes to the DB are timing out, likely due to a high write volume or a slow disk.",
+    "symptoms": [
+      "write timeout",
+      "audit",
+      "DB write",
+      "timeout",
+      "auditdb"
+    ],
+    "resolution_steps": [
+      "1. Check DB write latency in monitoring.",
+      "2. Check disk I/O on the DB node.",
+      "3. Enable write batching if not already active.",
+      "4. Scale up DB instance if disk I/O is saturated."
+    ],
+    "escalate_if": "Audit writes are failing for more than 2 minutes.",
+    "tags": [
+      "audit",
+      "database",
+      "write-timeout"
+    ]
+  },
+  {
+    "id": "RB-027",
+    "title": "audit-service: Pydantic Validation on Audit Event",
+    "service": "audit-service",
+    "error_type": "PydanticValidationError",
+    "severity": "ERROR",
+    "description": "An audit event failed schema validation, usually because an upstream service sent an event without a required actor_id or event_type.",
+    "symptoms": [
+      "ValidationError",
+      "audit_event",
+      "actor_id",
+      "event_type",
+      "pydantic"
+    ],
+    "resolution_steps": [
+      "1. Log the rejected audit event.",
+      "2. Identify the upstream service from the source field.",
+      "3. Notify the upstream team to fix their event schema.",
+      "4. Do not silently drop audit events \u2014 store in DLQ."
+    ],
+    "escalate_if": "Regulated event types (claim_settled, payment_processed) are failing validation.",
+    "tags": [
+      "audit",
+      "validation",
+      "pydantic"
+    ]
+  },
+  {
+    "id": "RB-028",
+    "title": "pricing-service: 500 on Premium Calculation",
+    "service": "pricing-service",
+    "error_type": "PremiumCalculation500",
+    "severity": "CRITICAL",
+    "description": "The premium calculation endpoint threw a 500, blocking policy quoting. Usually caused by a division-by-zero in the rate table or a missing actuarial factor.",
+    "symptoms": [
+      "premium calculation",
+      "500",
+      "rate table",
+      "ZeroDivisionError",
+      "actuarial factor"
+    ],
+    "resolution_steps": [
+      "1. Pull the full stack trace.",
+      "2. Check for ZeroDivisionError in the rate engine.",
+      "3. Verify actuarial factor tables are fully loaded.",
+      "4. Roll back the last rate table update if the issue appeared after a deploy."
+    ],
+    "escalate_if": "Premium calc is failing for all product lines.",
+    "tags": [
+      "pricing",
+      "premium",
+      "500",
+      "critical"
+    ]
+  },
+  {
+    "id": "RB-029",
+    "title": "pricing-service: DB Connection Pool Exhausted",
+    "service": "pricing-service",
+    "error_type": "DatabaseConnectionPoolExhausted",
+    "severity": "CRITICAL",
+    "description": "Pricing service DB pool is exhausted during quoting spikes.",
+    "symptoms": [
+      "connection pool exhausted",
+      "HikariPool",
+      "pricing",
+      "pool timeout"
+    ],
+    "resolution_steps": [
+      "1. Check active connections: SELECT count(*) FROM pg_stat_activity WHERE datname='pricingdb';",
+      "2. Kill idle connections if count > 80.",
+      "3. Restart pricing-service pod.",
+      "4. Increase pool size in config if load is consistently high."
+    ],
+    "escalate_if": "Pool exhaustion blocks > 20% of quote requests.",
+    "tags": [
+      "pricing",
+      "database",
+      "connection-pool"
+    ]
+  },
+  {
+    "id": "RB-030",
+    "title": "pricing-service: Actuarial Data Vendor Timeout",
+    "service": "pricing-service",
+    "error_type": "ActuarialDataVendorTimeout",
+    "severity": "ERROR",
+    "description": "The actuarial data vendor API timed out, preventing real-time rate lookups. Fallback to cached rates is activated automatically.",
+    "symptoms": [
+      "actuarial",
+      "vendor timeout",
+      "rate lookup",
+      "ActuarialAPI",
+      "ReadTimeout"
+    ],
+    "resolution_steps": [
+      "1. Confirm fallback to cached rates is active (log: 'Using cached actuarial data').",
+      "2. Check vendor status page.",
+      "3. Alert actuarial team if cache is > 24 hours stale."
+    ],
+    "escalate_if": "Cached rates are > 24 hours old and vendor is still down.",
+    "tags": [
+      "pricing",
+      "actuarial",
+      "vendor",
+      "timeout"
+    ]
+  }
+]
